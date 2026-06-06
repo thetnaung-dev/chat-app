@@ -11,18 +11,19 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme/ThemeContext";
-import { createChatChannel } from "../lib/chatService"; //
-import { useAuth, chatClient } from "../context/AuthContext"; //
+import { createChatChannel } from "../lib/chatService";
+import { useAuth, chatClient } from "../context/AuthContext";
 
 // Inline database client instantiation
 import { createClient } from "@supabase/supabase-js";
+
 const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL || "";
 const supabaseAnonKey = process.env.EXPO_PUBLIC_SUPABASE_KEY || "";
 const dbClient = createClient(supabaseUrl, supabaseAnonKey);
 
 export default function ContactsScreen({ navigation }: { navigation: any }) {
   const { colors } = useTheme();
-  const { user } = useAuth(); //
+  const { user } = useAuth();
   const [profiles, setProfiles] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
@@ -30,7 +31,6 @@ export default function ContactsScreen({ navigation }: { navigation: any }) {
   useEffect(() => {
     async function fetchUsers() {
       try {
-        // 💡 FIX: Removed both 'full_name' and 'avatar_url' to match your database schema perfectly
         const { data, error } = await dbClient
           .from("profiles")
           .select("id, username");
@@ -58,29 +58,56 @@ export default function ContactsScreen({ navigation }: { navigation: any }) {
   }, [user]);
 
   const handleSelectContact = async (selectedUser: any) => {
-    if (!chatClient || !chatClient.userID) {
-      console.warn("Stream chat client is not ready yet.");
-      return;
-    }
-
+    if (!chatClient || !chatClient.userID || !user?.id) return;
     if (actionLoadingId) return;
     setActionLoadingId(selectedUser.id);
 
     try {
-      const displayName = selectedUser.full_name;
-      const channelId = [user?.id, selectedUser.id]
-        .sort()
-        .join("-")
-        .substring(0, 60);
+      const currentUserId = user.id;
+      const targetUserId = selectedUser.id;
 
-      await createChatChannel(channelId, "messaging", displayName, [
-        selectedUser.id,
-      ]);
+      // ✅ standard alpha-sorted string အဖြစ် channelId ကို ပေါင်းစပ်ပါ
+      const channelId =
+        `dm_${[currentUserId, targetUserId].sort().join("_")}`.substring(0, 60);
 
-      navigation.navigate("ChatRoom", {
+      // ✅ နှစ်ယောက်လုံး၏ ID ပါဝင်သော အဖွဲ့ဝင်စာရင်း Array တည်ဆောက်ပါ
+      const memberIds = [currentUserId, targetUserId];
+
+      // မိမိ၏ Username ကို သတ်မှတ်ပါ
+      const myName =
+        user?.user_metadata?.username || user?.email?.split("@")[0] || "Me";
+
+      await createChatChannel(
         channelId,
-        channelName: displayName,
-      });
+        "messaging",
+        selectedUser.full_name,
+        memberIds, // ✅ ပြင်ဆင်ပြီး: နှစ်ဦးစလုံး အဖွဲ့ဝင်အဖြစ် ပါဝင်သွားပါပြီ
+        {
+          memberNames: {
+            [currentUserId]: myName,
+            [targetUserId]: selectedUser.full_name,
+          },
+        },
+      );
+
+      // စကားပြောခန်းကို စတင်စောင့်ကြည့်ပါ
+      const testChannel = chatClient.channel("messaging", channelId);
+      await testChannel.watch();
+
+      // ✅ FIX: စာအလွတ်ဖြစ်နေ၍ Home Screen တွင် ပျောက်မနေစေရန် ပထမဆုံး စာတစ်စောင်ကို တစ်ပါတည်း ပို့ပေးပါ
+      if (testChannel.state.messages.length === 0) {
+        await testChannel.sendMessage({
+          text: "👋 စကားပြောခန်း စတင်ပါပြီ။",
+        });
+      }
+
+      console.log("Channel configured successfully:", channelId);
+
+      // ChatRoom သို့ ကူးပြောင်းပါ
+      navigation.navigate("Chats", {
+        screen: "ChatRoom",
+        params: { channelId, channelName: selectedUser.full_name },
+      } as never);
     } catch (err) {
       console.error("Failed to build a message channel:", err);
     } finally {

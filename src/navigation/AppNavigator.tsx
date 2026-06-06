@@ -8,6 +8,7 @@ import CallsScreen from "../screens/CallsScreen";
 import ContactsScreen from "../screens/ContactsScreen";
 import HomeScreen from "../screens/HomeScreen";
 import SettingsScreen from "../screens/SettingsScreen";
+import ChatRoomScreen from "../screens/chatRoom"; // 👈 Add this
 import { useTheme } from "../theme/ThemeContext";
 import { useAuth } from "../context/AuthContext";
 
@@ -23,9 +24,15 @@ export type MainTabParamList = {
   Settings: undefined;
 };
 
+export type ChatsStackParamList = {
+  ChatList: undefined;
+  ChatRoom: { channelId: string; channelName: string }; // 👈 Add this
+};
+
 const Stack = createNativeStackNavigator<RootStackParamList>();
 const Tab = createBottomTabNavigator<MainTabParamList>();
 const SettingsStackNav = createNativeStackNavigator();
+const ChatsStackNav = createNativeStackNavigator<ChatsStackParamList>(); // 👈 Add this
 
 function SettingsStack() {
   return (
@@ -33,6 +40,16 @@ function SettingsStack() {
       <SettingsStackNav.Screen name="SettingsHome" component={SettingsScreen} />
       <SettingsStackNav.Screen name="Appearance" component={AppearanceScreen} />
     </SettingsStackNav.Navigator>
+  );
+}
+
+// 👇 New ChatsStack wrapping HomeScreen + ChatRoom
+function ChatsStack() {
+  return (
+    <ChatsStackNav.Navigator screenOptions={{ headerShown: false }}>
+      <ChatsStackNav.Screen name="ChatList" component={HomeScreen} />
+      <ChatsStackNav.Screen name="ChatRoom" component={ChatRoomScreen} />
+    </ChatsStackNav.Navigator>
   );
 }
 
@@ -65,12 +82,11 @@ function MainTabs() {
                 : route.name === "Contacts"
                   ? "people-outline"
                   : "settings-outline";
-
           return <Ionicons name={iconName as any} size={size} color={color} />;
         },
       })}
     >
-      <Tab.Screen name="Chats" component={HomeScreen} />
+      <Tab.Screen name="Chats" component={ChatsStack} />
       <Tab.Screen name="Calls" component={CallsScreen} />
       <Tab.Screen name="Contacts" component={ContactsScreen} />
       <Tab.Screen name="Settings" component={SettingsStack} />
@@ -81,9 +97,7 @@ function MainTabs() {
 export default function AppNavigator() {
   const { session, loading } = useAuth();
 
-  if (loading) {
-    return null;
-  }
+  if (loading) return null;
 
   return (
     <NavigationContainer>

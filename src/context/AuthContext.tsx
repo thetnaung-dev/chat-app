@@ -3,22 +3,21 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { StreamChat } from "stream-chat";
-import { supabase } from "../lib/supabase";
+import { supabase, db } from "../lib/supabase";
 import { fetchStreamTokenAndApiKey } from "../lib/stream";
 
-// Static instance ကို စတင်သတ်မှတ်ခြင်း
-export let chatClient = StreamChat.getInstance("yjky48drfu9x", {
-  baseURL: "https://us-east.stream-io-api.com",
-});
+export const chatClient = StreamChat.getInstance("yjky48drfu9x");
 
 interface AuthContextValue {
   session: Session | null;
   user: User | null;
   loading: boolean;
+  streamReady: boolean;
   signIn: (email: string, password: string) => Promise<{ error: Error | null }>;
   signUp: (
     email: string,
@@ -34,33 +33,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [streamReady, setStreamReady] = useState(false);
 
-  // စပ်လျဉ်းခြင်းမရှိဘဲ redundant ချိတ်ဆက်မှု ထပ်ခါထါခေါ်ခြင်းကို ကာကွယ်ရန် Ref သုံးခြင်း
-  const connectedUserIdRef = React.useRef<string | null>(null);
+  const connectedUserIdRef = useRef<string | null>(null);
+  const connectingRef = useRef(false); // prevent race conditions
 
-  const handleStreamConnect = async (currentUser: User) => {
-    // လက်ရှိ အသုံးပြုသူသည် ချိတ်ဆက်ဆဲ သို့မဟုတ် ချိတ်ဆက်ပြီးသားဖြစ်ပါက ဆက်မလုပ်ဘဲ ကျော်သွားမည်
+  const handleStreamConnect = async (currentUser: User, retries = 3) => {
     if (
       connectedUserIdRef.current === currentUser.id &&
       chatClient.userID === currentUser.id
     ) {
+      setStreamReady(true);
       return;
     }
 
-    try {
-      // အပြိုင်အဆိုင် လုပ်ဆောင်မှုများကို ပိတ်ဆို့ရန် Lock ချလိုက်ခြင်း
-      connectedUserIdRef.current = currentUser.id;
+    if (connectingRef.current) return;
+    connectingRef.current = true;
 
-      const streamCredentials = await fetchStreamTokenAndApiKey(currentUser.id);
-
-      if (streamCredentials) {
-        // 💡 ရှင်းလင်းချက်: ဒေသအလိုက် Gateway ပြောင်းလဲမှုကို သေချာစေရန်
-        // ၎င်း method ကို တိုက်ရိုက်ခေါ်သုံးခြင်းက red line ကို ရှင်းစေပြီး instance လည်း အမှန်အလုပ်လုပ်စေသည်
-        chatClient.setBaseURL("https://us-east.stream-io-api.com");
-
-        // အသုံးပြုသူအဟောင်း ကျန်ရှိနေပါက WebSocket မချိတ်မီ အရင်ဖြတ်တောက်ခြင်း
+    for (let attempt = 1; attempt <= retries; attempt++) {
+      try {
         if (chatClient.userID && chatClient.userID !== currentUser.id) {
           await chatClient.disconnectUser();
+          connectedUserIdRef.current = null;
+        }
+
+        const streamCredentials = await fetchStreamTokenAndApiKey(
+          currentUser.id,
+        );
+
+        if (!streamCredentials?.token) {
+          console.warn("⚠️ No Stream token received.");
+          break;
         }
 
         await chatClient.connectUser(
@@ -73,62 +76,65 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           },
           streamCredentials.token,
         );
-        console.log("🚀 GetStream connection established successfully!");
+
+        connectedUserIdRef.current = currentUser.id;
+        setStreamReady(true);
+        console.log(`🚀 Stream connected on attempt ${attempt}`);
+        break; // success, stop retrying
+      } catch (error) {
+        console.warn(`⚠️ Stream connect attempt ${attempt}/${retries} failed`);
+        if (attempt === retries) {
+          connectedUserIdRef.current = null;
+          setStreamReady(false);
+          console.error("❌ Failed to connect to Stream:", error);
+        } else {
+          // Wait before retrying: 2s, 4s, 8s
+          await new Promise((res) => setTimeout(res, attempt * 2000));
+        }
       }
-    } catch (error) {
-      connectedUserIdRef.current = null; // Error ဖြစ်သွားပါက Lock ကို ပြန်ဖွင့်ပေးခြင်း
-      console.error("❌ Failed to connect user to GetStream server:", error);
     }
+
+    connectingRef.current = false;
   };
 
   const handleStreamDisconnect = async () => {
     try {
       connectedUserIdRef.current = null;
-      if (chatClient && chatClient.userID) {
+      connectingRef.current = false;
+      setStreamReady(false);
+      if (chatClient.userID) {
         await chatClient.disconnectUser();
-        console.log("🔌 Disconnected safely from GetStream chat network.");
+        console.log("🔌 Stream disconnected safely.");
       }
     } catch (error) {
-      console.error("❌ Error running GetStream disconnect routines:", error);
+      console.error("❌ Stream disconnect error:", error);
     }
   };
 
   useEffect(() => {
     let active = true;
 
-    // 🌐 [Network Test] လက်ရှိ အင်တာနက်လိုင်းက server ကို လှမ်းမိရဲ့လား စမ်းသပ်ခြင်း
-    fetch("https://us-east.stream-io-api.com")
-      .then((res) =>
-        console.log(
-          "🌐 Network test: Reached GetStream Gateway successfully! Status:",
-          res.status,
-        ),
-      )
-      .catch((err) =>
-        console.error(
-          "🚨 Network test failed: Cannot resolve GetStream endpoint.",
-          err,
-        ),
-      );
-
-    // Supabase ရဲ့ Auth ပြောင်းလဲမှုများကို စောင့်ကြည့်ခြင်း
     const { data: authListener } = supabase.onAuthStateChange(
-      async (event, currentSession) => {
+      (event, currentSession) => {
         if (!active) return;
 
         const currentUser = currentSession?.user ?? null;
-
         setSession(currentSession ?? null);
         setUser(currentUser);
         setLoading(false);
 
+        // Use setTimeout to defer async work outside the sync callback
         if (
           (event === "SIGNED_IN" || event === "INITIAL_SESSION") &&
           currentUser
         ) {
-          await handleStreamConnect(currentUser);
+          setTimeout(() => {
+            if (active) handleStreamConnect(currentUser);
+          }, 0);
         } else if (event === "SIGNED_OUT") {
-          await handleStreamDisconnect();
+          setTimeout(() => {
+            if (active) handleStreamDisconnect();
+          }, 0);
         }
       },
     );
@@ -136,6 +142,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
       authListener.subscription.unsubscribe();
+      // 👇 REMOVED handleStreamDisconnect() from here to fix background token dropping on layout re-renders
     };
   }, []);
 
@@ -144,6 +151,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       session,
       user,
       loading,
+      streamReady,
       signIn: async (email: string, password: string) => {
         const { error } = await supabase.signInWithPassword({
           email,
@@ -152,32 +160,49 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { error: error ? new Error(error.message) : null };
       },
       signUp: async (email: string, password: string, username?: string) => {
-        const { error } = await supabase.signUp({
+        const trimmedUsername = username?.trim() || "";
+
+        const { data, error: authError } = await supabase.signUp({
           email,
           password,
           options: {
             data: {
-              username: username?.trim() || undefined,
-              full_name: username?.trim() || undefined,
+              username: trimmedUsername || undefined,
+              full_name: trimmedUsername || undefined,
             },
           },
         });
 
-        return {
-          error: error
-            ? new Error(
-                error.message ||
-                  "Database error saving new user. Please try again.",
-              )
-            : null,
-        };
+        if (authError) {
+          return { error: new Error(authError.message) };
+        }
+
+        if (!data.user) {
+          return { error: new Error("Sign up failed. Please try again.") };
+        }
+
+        if (trimmedUsername) {
+          const { error: profileError } = await db.from("profiles").upsert({
+            id: data.user.id,
+            username: trimmedUsername,
+            full_name: trimmedUsername,
+            updated_at: new Date().toISOString(),
+          });
+
+          if (profileError) {
+            console.error("Profile insert error:", profileError);
+          }
+        }
+
+        return { error: null };
       },
       signOut: async () => {
+        // Explicitly disconnect only when a manual logging out event occurs
         await handleStreamDisconnect();
         await supabase.signOut();
       },
     }),
-    [loading, session, user],
+    [loading, session, user, streamReady],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
@@ -185,10 +210,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
 export function useAuth() {
   const context = useContext(AuthContext);
-
   if (!context) {
     throw new Error("useAuth must be used within AuthProvider");
   }
-
   return context;
 }

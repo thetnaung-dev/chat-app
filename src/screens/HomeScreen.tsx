@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useCallback } from "react";
 import {
   FlatList,
   StyleSheet,
@@ -12,43 +12,76 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Swipeable } from "react-native-gesture-handler";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme/ThemeContext";
-import { fetchUserChannels } from "../lib/chatService"; // 👈 Connected: Import backend fetch routine
+import { fetchUserChannels } from "../lib/chatService";
+import { useAuth, chatClient } from "../context/AuthContext";
+
+function getOtherPersonName(item: any): string {
+  const currentUserId = chatClient.userID;
+  const memberNames = item.data?.memberNames;
+  if (memberNames && currentUserId) {
+    const entry = Object.entries(memberNames).find(
+      ([id]) => id !== currentUserId,
+    );
+    if (entry) return entry[1] as string;
+  }
+  return item.data?.name || "Telegram User";
+}
 
 function ChatItem({
   item,
   isLast,
   onPress,
 }: {
-  item: any; // 👈 Connected: Accepts GetStream channel instance object structures
+  item: any;
   isLast: boolean;
   onPress: () => void;
 }) {
   const { colors } = useTheme();
 
-  // Extract necessary layout strings safely from Stream payload data keys
-  const channelName = item.data?.name || "Telegram User";
+  const channelName = getOtherPersonName(item);
   const channelAccent = item.data?.accent || "#52A9E5";
   const isSavedMessages = item.data?.isSavedMessages || false;
+  const unreadCount = item.countUnread?.() ?? item.unreadCount ?? 0;
 
-  // Calculate unread badge numbers dynamically
-  const unreadCount = item.unreadCount !== undefined ? item.unreadCount : 0;
+  // Get other member's online status
+  const otherMember = Object.values(item.state?.members || {}).find(
+    (m: any) => m.user_id !== chatClient.userID,
+  ) as any;
+  const isOnline = otherMember?.user?.online ?? false;
 
-  // Extract latest message text context dynamically
+  // Last message
   const latestMessageArray = item.state?.messages;
-  const lastMessageText =
+  const lastMessage =
     latestMessageArray && latestMessageArray.length > 0
-      ? latestMessageArray[latestMessageArray.length - 1].text
-      : "No messages yet";
+      ? latestMessageArray[latestMessageArray.length - 1]
+      : null;
 
-  // Parse beautiful dates out of raw message timestamps
+  const lastMessageText = lastMessage
+    ? lastMessage.attachments?.length > 0
+      ? "📎 Attachment"
+      : lastMessage.text || "No messages yet"
+    : "No messages yet";
+
+  const lastMessagePrefix = lastMessage
+    ? lastMessage.user?.id === chatClient.userID
+      ? "You: "
+      : `${lastMessage.user?.name?.split(" ")[0] || ""}: `
+    : "";
+
   const formatChatTime = () => {
-    const dateSrc = item.data?.last_message_at || item.data?.updated_at;
-    if (!dateSrc) return "Fri";
-    const parsedDate = new Date(dateSrc);
-    return parsedDate.toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    const dateSrc =
+      item.data?.last_message_at || item.data?.updated_at || item.created_at;
+    if (!dateSrc) return "";
+    const now = new Date();
+    const msgDate = new Date(dateSrc);
+    const isToday = now.toDateString() === msgDate.toDateString();
+    if (isToday) {
+      return msgDate.toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    }
+    return msgDate.toLocaleDateString([], { weekday: "short" });
   };
 
   const renderLeftActions = () => (
@@ -102,7 +135,7 @@ function ChatItem({
     >
       <TouchableOpacity
         activeOpacity={0.8}
-        onPress={onPress} // 👈 Added interaction: Clicking standard list items triggers navigation paths
+        onPress={onPress}
         style={[styles.chatRow, { backgroundColor: colors.card || "#FFFFFF" }]}
       >
         <View style={styles.avatarWrap}>
@@ -120,10 +153,20 @@ function ChatItem({
               <Ionicons name="bookmark" size={22} color="#000000" />
             </View>
           ) : (
-            <View style={[styles.avatar, { backgroundColor: channelAccent }]}>
-              <Text style={styles.avatarText}>
-                {getAvatarLetter(channelName)}
-              </Text>
+            <View style={{ position: "relative" }}>
+              <View style={[styles.avatar, { backgroundColor: channelAccent }]}>
+                <Text style={styles.avatarText}>
+                  {getAvatarLetter(channelName)}
+                </Text>
+              </View>
+              {isOnline && (
+                <View
+                  style={[
+                    styles.onlineDot,
+                    { borderColor: colors.card || "#FFFFFF" },
+                  ]}
+                />
+              )}
             </View>
           )}
         </View>
@@ -133,7 +176,13 @@ function ChatItem({
             <View style={styles.chatTopRow}>
               <View style={styles.nameContainer}>
                 <Text
-                  style={[styles.chatName, { color: colors.text || "#000000" }]}
+                  style={[
+                    styles.chatName,
+                    {
+                      color: colors.text || "#000000",
+                      fontWeight: unreadCount > 0 ? "700" : "600",
+                    },
+                  ]}
                   numberOfLines={1}
                 >
                   {channelName}
@@ -147,6 +196,7 @@ function ChatItem({
                       unreadCount > 0
                         ? "#007AFF"
                         : colors.textMuted || "#8E8E93",
+                    fontWeight: unreadCount > 0 ? "600" : "400",
                   },
                 ]}
               >
@@ -158,17 +208,27 @@ function ChatItem({
               <Text
                 style={[
                   styles.chatMessage,
-                  { color: colors.subtext || "#8E8E93" },
+                  {
+                    color:
+                      unreadCount > 0
+                        ? colors.text || "#000000"
+                        : colors.subtext || "#8E8E93",
+                    fontWeight: unreadCount > 0 ? "500" : "400",
+                  },
                 ]}
                 numberOfLines={1}
               >
+                <Text style={{ color: colors.subtext || "#8E8E93" }}>
+                  {lastMessagePrefix}
+                </Text>
                 {lastMessageText}
               </Text>
-
               <View style={styles.statusRight}>
                 {unreadCount > 0 && (
                   <View style={[styles.badge, { backgroundColor: "#007AFF" }]}>
-                    <Text style={styles.badgeText}>{unreadCount}</Text>
+                    <Text style={styles.badgeText}>
+                      {unreadCount > 99 ? "99+" : unreadCount}
+                    </Text>
                   </View>
                 )}
               </View>
@@ -191,25 +251,54 @@ function ChatItem({
 
 export default function HomeScreen({ navigation }: { navigation: any }) {
   const { colors } = useTheme();
-  const [channels, setChannels] = useState<any[]>([]); // 👈 Connected: State management tracks live streaming arrays
+  const { streamReady } = useAuth();
+  const [channels, setChannels] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [retryCount, setRetryCount] = useState(0);
 
-  // Hook fetches runtime channel feeds inside standard React context layers
-  useEffect(() => {
-    async function loadConversations() {
-      try {
-        const liveChannels = await fetchUserChannels();
-        setChannels(liveChannels);
-      } catch (err) {
-        console.error("Error setting active user conversations:", err);
-      } finally {
-        setLoading(false);
-      }
+  const loadConversations = useCallback(async () => {
+    try {
+      const liveChannels = await fetchUserChannels("messaging");
+      setChannels(liveChannels || []);
+    } catch (err) {
+      console.error("❌ Error loading conversations:", err);
+    } finally {
+      setLoading(false);
     }
-    loadConversations();
   }, []);
 
-  if (loading) {
+  useEffect(() => {
+    if (!streamReady || !chatClient.userID) return;
+
+    loadConversations();
+
+    const handleEvent = (event: any) => {
+      if (
+        event.type === "message.new" ||
+        event.type === "notification.message_new" ||
+        event.type === "channel.updated" ||
+        event.type === "notification.added_to_channel" ||
+        event.type === "message.read" ||
+        event.type === "user.presence.changed" ||
+        event.type === "user.updated"
+      ) {
+        loadConversations();
+      }
+    };
+
+    const listener = chatClient.on(handleEvent);
+    return () => listener.unsubscribe();
+  }, [streamReady, retryCount, loadConversations]);
+
+  const handleOpenChat = (item: any) => {
+    const channelName = getOtherPersonName(item);
+    navigation.navigate("ChatRoom", {
+      channelId: item.id,
+      channelName,
+    });
+  };
+
+  if (!streamReady || (loading && channels.length === 0)) {
     return (
       <View
         style={[
@@ -219,6 +308,9 @@ export default function HomeScreen({ navigation }: { navigation: any }) {
         ]}
       >
         <ActivityIndicator size="small" color="#007AFF" />
+        <Text style={{ color: colors.subtext || "#8E8E93", marginTop: 8 }}>
+          {!streamReady ? "Connecting to server..." : "Loading chats..."}
+        </Text>
       </View>
     );
   }
@@ -240,7 +332,7 @@ export default function HomeScreen({ navigation }: { navigation: any }) {
         <Text style={[styles.navTitle, { color: colors.text || "#000000" }]}>
           Chats
         </Text>
-        <TouchableOpacity>
+        <TouchableOpacity onPress={() => navigation.navigate("Contacts")}>
           <Ionicons name="create-outline" size={24} color="#007AFF" />
         </TouchableOpacity>
       </View>
@@ -268,34 +360,36 @@ export default function HomeScreen({ navigation }: { navigation: any }) {
       </View>
 
       {channels.length === 0 ? (
-        <View style={[styles.center, { padding: 40 }]}>
+        <View style={[styles.center, { padding: 40, flex: 1 }]}>
           <Ionicons name="chatbubbles-outline" size={48} color="#8E8E93" />
           <Text style={[styles.emptyText, { color: colors.text || "#000000" }]}>
             No Conversations Yet
           </Text>
           <Text style={styles.actionLabelText}>
-            Tap the compose button or open Contacts to start a discussion
-            thread.
+            Tap the compose button or open Contacts to start a discussion.
           </Text>
+          <TouchableOpacity
+            onPress={() => setRetryCount((c) => c + 1)}
+            style={styles.retryButton}
+          >
+            <Text style={{ color: "#007AFF", fontWeight: "700" }}>Refresh</Text>
+          </TouchableOpacity>
         </View>
       ) : (
         <FlatList
-          data={channels} // 👈 Connected: Dynamic server items fuel row distribution
+          data={channels}
           keyExtractor={(item) => item.id}
           renderItem={({ item, index }) => (
             <ChatItem
               item={item}
               isLast={index === channels.length - 1}
-              onPress={() =>
-                navigation.navigate("ChatRoom", {
-                  channelId: item.id,
-                  channelName: item.data?.name || "Telegram User",
-                })
-              }
+              onPress={() => handleOpenChat(item)}
             />
           )}
           showsVerticalScrollIndicator={false}
           contentContainerStyle={styles.listContent}
+          onRefresh={loadConversations}
+          refreshing={loading}
         />
       )}
     </SafeAreaView>
@@ -339,6 +433,16 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   avatarText: { color: "#FFFFFF", fontSize: 20, fontWeight: "500" },
+  onlineDot: {
+    position: "absolute",
+    bottom: 1,
+    right: 1,
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    backgroundColor: "#34C759",
+    borderWidth: 2,
+  },
   chatMeta: {
     flex: 1,
     paddingRight: 16,
@@ -357,24 +461,30 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingRight: 8,
   },
-  chatName: { fontSize: 16, fontWeight: "600" },
-  chatTime: { fontSize: 14 },
+  chatName: { fontSize: 16 },
+  chatTime: { fontSize: 13 },
   chatBottomRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
   },
-  chatMessage: { fontSize: 15, flex: 1, paddingRight: 10 },
+  chatMessage: { fontSize: 15, flex: 1, paddingRight: 10, lineHeight: 18 },
   statusRight: { flexDirection: "row", alignItems: "center" },
   badge: {
-    minWidth: 20,
+    minWidth: 22,
     height: 20,
     borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 5,
+    paddingHorizontal: 6,
+    marginLeft: 10,
   },
-  badgeText: { color: "#FFFFFF", fontSize: 13, fontWeight: "500" },
+  badgeText: {
+    color: "#FFFFFF",
+    fontSize: 12,
+    fontWeight: "600",
+    textAlign: "center",
+  },
   divider: {
     position: "absolute",
     bottom: 0,
@@ -398,5 +508,13 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginTop: 6,
     paddingHorizontal: 20,
+  },
+  retryButton: {
+    marginTop: 16,
+    paddingHorizontal: 24,
+    paddingVertical: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: "#007AFF",
   },
 });

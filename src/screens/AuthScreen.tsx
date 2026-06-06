@@ -46,14 +46,14 @@ export default function AuthScreen() {
       return;
     }
 
-    try {
-      setLoading(true);
+    setLoading(true);
 
+    try {
       if (isSignUp) {
         const { error } = await signUp(
           email.trim().toLowerCase(),
           password,
-          username,
+          username.trim(),
         );
 
         if (error) {
@@ -62,9 +62,12 @@ export default function AuthScreen() {
             error.message ||
               "Database error saving new user. Please check your details and try again.",
           );
+          setLoading(false); // Stop loading if error occurs
           return;
         }
 
+        // Stop loading BEFORE triggering alert/changing modes to prevent memory leak/race states
+        setLoading(false);
         Alert.alert(
           "Check your email",
           "Your account was created. Confirm your email, then sign in to continue.",
@@ -73,18 +76,27 @@ export default function AuthScreen() {
         return;
       }
 
+      // Login Flow
       const { error } = await signIn(email.trim().toLowerCase(), password);
 
       if (error) {
         Alert.alert("Login failed", error.message);
+        setLoading(false);
         return;
       }
 
-      navigation.navigate("MainApp" as never);
-    } finally {
       setLoading(false);
+      navigation.navigate("MainApp" as never);
+    } catch (catchError: any) {
+      // Catch unexpected network/server rejections
+      setLoading(false);
+      Alert.alert(
+        "Connection Error",
+        catchError.message || "An unexpected error occurred.",
+      );
     }
   }
+
   const subtitle = useMemo(
     () =>
       isSignUp
